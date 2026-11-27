@@ -322,7 +322,7 @@ CREATE TABLE consultas (
     texto_libre          TEXT,
     estrategia_chunking  VARCHAR(15)  NOT NULL,
     k                    SMALLINT     NOT NULL,
-    modelo_llm           VARCHAR(100) NOT NULL,   -- ej. 'llama-3.1-8b-instant' (Groq)
+    modelo_llm           VARCHAR(100) NOT NULL,   -- ej. 'openai/gpt-oss-20b' (Groq)
     respuesta_generada   TEXT,                    -- NULL hasta que el LLM responde
     fecha                TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CONSTRAINT ck_consultas_estrategia
