@@ -1,0 +1,748 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "c7e1fb8b",
+   "metadata": {},
+   "source": [
+    "# RutaCafé RAG · 06 · Consultas de prueba\n",
+    "**Paso 6 de la Entrega 2.** Demuestra los cuatro tipos de consulta del sistema sobre los datos reales:\n",
+    "\n",
+    "| Bloque | Qué demuestra | Requerimientos |\n",
+    "|---|---|---|\n",
+    "| **A · SQL clásicas** | Filtros, JOIN y agregaciones sobre datos de negocio y corpus | RF-01, RF-05, RF-06 + ejemplo del enunciado (imágenes por etiqueta) |\n",
+    "| **B · Transaccionales** | Reservar y cancelar con atomicidad, rechazo de sobreventa, **concurrencia real** entre dos conexiones | RF-02, RF-03, RF-04 |\n",
+    "| **C · Vectoriales** | Similitud texto→texto, texto→imagen e imagen→imagen | RF-07, RF-08, RF-09 |\n",
+    "| **D · Híbridas** | Similitud vectorial **combinada** con filtros relacionales y de disponibilidad | RF-10 + ejemplo del enunciado adaptado |\n",
+    "\n",
+    "Al final se genera `resultados_paso6.md` con todas las consultas y sus resultados, como insumo para el informe.\n",
+    "\n",
+    "**Las pruebas no dejan cambios en la base:** las transacciones de demostración terminan en `ROLLBACK`, y la prueba de concurrencia limpia lo que crea.\n",
+    "\n",
+    "No hace falta GPU: solo se vectorizan unas pocas frases."
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "c6fc216b",
+   "metadata": {},
+   "source": [
+    "## 0. Preparación"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "293d6dc8",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "!pip install -q \"psycopg[binary]>=3.1\" sentence-transformers\n",
+    "\n",
+    "import time, psycopg, pandas as pd\n",
+    "from google.colab import userdata\n",
+    "from IPython.display import HTML, display, Markdown\n",
+    "\n",
+    "DB_URL = userdata.get(\"SUPABASE_DB_URL\").strip()\n",
+    "def conectar(autocommit=True):\n",
+    "    return psycopg.connect(DB_URL, autocommit=autocommit)\n",
+    "\n",
+    "pd.set_option(\"display.max_colwidth\", 120)\n",
+    "REPORTE = [\"# Resultados de las consultas de prueba (Paso 6)\\n\"]\n",
+    "TIEMPOS = []\n",
+    "\n",
+    "def consulta(titulo, sql, params=None, columnas=None, conn=None, medir=True):\n",
+    "    \"\"\"Ejecuta un SELECT, mide su tiempo, lo muestra y lo agrega al reporte.\"\"\"\n",
+    "    propia = conn is None\n",
+    "    conn = conn or conectar()\n",
+    "    t0 = time.perf_counter()\n",
+    "    filas = conn.execute(sql, params).fetchall()\n",
+    "    ms = (time.perf_counter() - t0) * 1000\n",
+    "    if propia:\n",
+    "        conn.close()\n",
+    "    df = pd.DataFrame(filas, columns=columnas)\n",
+    "    if medir:\n",
+    "        TIEMPOS.append((titulo, round(ms, 1), len(df)))\n",
+    "    display(Markdown(f\"**{titulo}** · {len(df)} filas · {ms:.0f} ms\"))\n",
+    "    display(df)\n",
+    "    REPORTE.append(f\"## {titulo}\\n\\n```sql\\n{sql.strip()}\\n```\\n\\n\"\n",
+    "                   f\"{df.head(10).to_markdown(index=False)}\\n\\n*{len(df)} filas · {ms:.0f} ms*\\n\")\n",
+    "    return df\n",
+    "\n",
+    "def nota(texto):\n",
+    "    print(texto)\n",
+    "    REPORTE.append(texto + \"\\n\")\n",
+    "\n",
+    "with conectar() as conn:\n",
+    "    print(\"Conexión exitosa ✅ —\", conn.execute(\n",
+    "        \"SELECT count(*) FROM documentos WHERE activo\").fetchone()[0], \"documentos activos\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "8e5fbaeb",
+   "metadata": {},
+   "source": [
+    "---\n",
+    "# A · Consultas SQL clásicas"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "6d5cfb7d",
+   "metadata": {},
+   "source": [
+    "**A1 · Imágenes filtradas por etiqueta** (ejemplo del enunciado). Recorre la relación N:M `imagen_etiqueta`."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "d05f695d",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "consulta(\"A1 · Fotos con la etiqueta 'templo'\", \"\"\"\n",
+    "    SELECT d.titulo AS documento, i.codigo AS idioma, im.licencia, im.autor\n",
+    "    FROM imagenes im\n",
+    "    JOIN imagen_etiqueta ie USING (id_img)\n",
+    "    JOIN etiquetas e        USING (id_etiqueta)\n",
+    "    JOIN documentos d       USING (id_doc)\n",
+    "    JOIN idiomas i          USING (id_idioma)\n",
+    "    WHERE e.nombre = 'templo' AND d.activo\n",
+    "    ORDER BY d.titulo\n",
+    "    LIMIT 15\"\"\", columnas=[\"documento\", \"idioma\", \"licencia\", \"autor\"]);"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "fe354b68",
+   "metadata": {},
+   "source": [
+    "**A2 · RF-01: visitas con cupo en los próximos 15 días por menos de $100.000.** Los cupos disponibles salen de la vista `v_disponibilidad_visitas`: se calculan, no se almacenan (3FN)."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "78c824e6",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "consulta(\"A2 · RF-01 Visitas disponibles (15 días, < $100.000)\", \"\"\"\n",
+    "    SELECT r.nombre AS ruta, d.fecha_hora::date AS fecha, to_char(d.fecha_hora, 'HH24:MI') AS hora,\n",
+    "           d.precio, d.cupos_disponibles\n",
+    "    FROM v_disponibilidad_visitas d JOIN rutas r USING (id_ruta)\n",
+    "    WHERE d.fecha_hora BETWEEN now() AND now() + INTERVAL '15 days'\n",
+    "      AND d.precio < 100000 AND d.cupos_disponibles > 0\n",
+    "    ORDER BY d.fecha_hora\"\"\", columnas=[\"ruta\", \"fecha\", \"hora\", \"precio\", \"cupos_disponibles\"]);"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "5feda523",
+   "metadata": {},
+   "source": [
+    "**A3 · RF-05: agenda de un guía** con el número de asistentes confirmados por visita."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "6da92027",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "consulta(\"A3 · RF-05 Agenda del guía con más visitas próximas\", \"\"\"\n",
+    "    WITH guia AS (\n",
+    "        SELECT id_guia FROM visitas_programadas\n",
+    "        WHERE fecha_hora > now() AND estado = 'programada'\n",
+    "        GROUP BY id_guia ORDER BY count(*) DESC, id_guia LIMIT 1)\n",
+    "    SELECT g.nombre AS guia, r.nombre AS ruta, v.fecha_hora::date AS fecha,\n",
+    "           COALESCE(SUM(re.num_personas) FILTER (WHERE re.estado = 'confirmada'), 0) AS confirmados,\n",
+    "           v.cupo_maximo\n",
+    "    FROM visitas_programadas v\n",
+    "    JOIN guia USING (id_guia)\n",
+    "    JOIN guias g USING (id_guia)\n",
+    "    JOIN rutas r USING (id_ruta)\n",
+    "    LEFT JOIN reservas re USING (id_visita)\n",
+    "    WHERE v.fecha_hora > now() AND v.estado = 'programada'\n",
+    "    GROUP BY g.nombre, r.nombre, v.fecha_hora, v.cupo_maximo\n",
+    "    ORDER BY v.fecha_hora\"\"\", columnas=[\"guia\", \"ruta\", \"fecha\", \"confirmados\", \"cupo_maximo\"]);"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "47e57937",
+   "metadata": {},
+   "source": [
+    "**A4 · RF-06: analítica por ruta.** Ocupación de las visitas realizadas, ingresos netos (pagos menos reembolsos) y calificación promedio."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "bc83daf8",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "consulta(\"A4 · RF-06 Ocupación, ingresos y calificación por ruta\", \"\"\"\n",
+    "    WITH ocupacion AS (\n",
+    "        SELECT v.id_ruta, v.cupo_maximo,\n",
+    "               COALESCE(SUM(r.num_personas) FILTER (WHERE r.estado = 'asistida'), 0) AS asistentes\n",
+    "        FROM visitas_programadas v LEFT JOIN reservas r USING (id_visita)\n",
+    "        WHERE v.estado = 'realizada'\n",
+    "        GROUP BY v.id_ruta, v.id_visita, v.cupo_maximo),\n",
+    "    dinero AS (\n",
+    "        SELECT v.id_ruta, SUM(CASE p.tipo WHEN 'pago' THEN p.monto ELSE -p.monto END) AS ingresos\n",
+    "        FROM pagos p JOIN reservas r USING (id_reserva) JOIN visitas_programadas v USING (id_visita)\n",
+    "        WHERE v.estado = 'realizada' GROUP BY v.id_ruta),\n",
+    "    notas AS (\n",
+    "        SELECT v.id_ruta, ROUND(AVG(s.calificacion), 2) AS nota\n",
+    "        FROM resenas s JOIN reservas r USING (id_reserva) JOIN visitas_programadas v USING (id_visita)\n",
+    "        GROUP BY v.id_ruta)\n",
+    "    SELECT ru.nombre AS ruta,\n",
+    "           ROUND(100.0 * SUM(o.asistentes) / SUM(o.cupo_maximo), 1) AS ocupacion_pct,\n",
+    "           d.ingresos AS ingresos_netos_cop, n.nota AS calificacion\n",
+    "    FROM ocupacion o JOIN rutas ru USING (id_ruta) JOIN dinero d USING (id_ruta)\n",
+    "    LEFT JOIN notas n USING (id_ruta)\n",
+    "    GROUP BY ru.nombre, d.ingresos, n.nota\n",
+    "    ORDER BY ocupacion_pct DESC\"\"\", columnas=[\"ruta\", \"ocupacion_%\", \"ingresos_netos_cop\", \"calificacion\"]);"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "178217a4",
+   "metadata": {},
+   "source": [
+    "**A5 · Corpus por departamento e idioma.** El departamento de cada documento se obtiene por su tema (municipio, sitio o evento): es la relación exclusiva del diseño, resuelta con `COALESCE`."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "5ea9abab",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "consulta(\"A5 · Documentos activos por departamento e idioma\", \"\"\"\n",
+    "    SELECT m.departamento, i.codigo AS idioma, count(*) AS documentos\n",
+    "    FROM documentos d\n",
+    "    JOIN idiomas i USING (id_idioma)\n",
+    "    LEFT JOIN sitios_patrimoniales s ON s.id_sitio = d.id_sitio\n",
+    "    LEFT JOIN eventos_culturales e   ON e.id_evento = d.id_evento\n",
+    "    JOIN municipios m ON m.id_municipio = COALESCE(d.id_municipio, s.id_municipio, e.id_municipio)\n",
+    "    WHERE d.activo\n",
+    "    GROUP BY m.departamento, i.codigo\n",
+    "    ORDER BY m.departamento, i.codigo\"\"\", columnas=[\"departamento\", \"idioma\", \"documentos\"]);"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "4ff3161d",
+   "metadata": {},
+   "source": [
+    "---\n",
+    "# B · Consultas transaccionales\n",
+    "Cada prueba corre dentro de una transacción que **termina en ROLLBACK**: se ve el efecto completo, pero la base queda como estaba."
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "9e7bd7cd",
+   "metadata": {},
+   "source": [
+    "**B1 · Reserva exitosa (RF-02).** Se elige una visita futura con cupo, se reserva con `reservar()` y se comprueba que los cupos bajan y que se registró el pago, **todo en una sola transacción**."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "cc11425f",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "class Deshacer(Exception):\n",
+    "    \"\"\"Se lanza a propósito para terminar la transacción con ROLLBACK.\"\"\"\n",
+    "\n",
+    "with conectar() as conn:\n",
+    "    id_visita, cupos, precio = conn.execute(\"\"\"\n",
+    "        SELECT id_visita, cupos_disponibles, precio FROM v_disponibilidad_visitas\n",
+    "        WHERE fecha_hora > now() + INTERVAL '2 days' AND cupos_disponibles >= 3\n",
+    "        ORDER BY fecha_hora LIMIT 1\"\"\").fetchone()\n",
+    "    id_turista = conn.execute(\"SELECT min(id_usuario) FROM usuarios WHERE rol = 'turista'\").fetchone()[0]\n",
+    "    try:\n",
+    "        with conn.transaction():\n",
+    "            id_res = conn.execute(\"SELECT reservar(%s, %s, 2, 'pse', 'DEMO-B1')\",\n",
+    "                                  (id_turista, id_visita)).fetchone()[0]\n",
+    "            despues = conn.execute(\"SELECT cupos_disponibles FROM v_disponibilidad_visitas WHERE id_visita = %s\",\n",
+    "                                   (id_visita,)).fetchone()[0]\n",
+    "            pago = conn.execute(\"SELECT tipo, monto FROM pagos WHERE id_reserva = %s\", (id_res,)).fetchone()\n",
+    "            nota(f\"B1 · Visita {id_visita}: cupos antes = {cupos} → después = {despues}. \"\n",
+    "                 f\"Reserva {id_res} creada con pago {pago[0]} de ${pago[1]:,.0f} (= 2 × ${precio:,.0f}).\")\n",
+    "            raise Deshacer\n",
+    "    except Deshacer:\n",
+    "        pass\n",
+    "    final = conn.execute(\"SELECT cupos_disponibles FROM v_disponibilidad_visitas WHERE id_visita = %s\",\n",
+    "                         (id_visita,)).fetchone()[0]\n",
+    "    nota(f\"     Tras el ROLLBACK la visita vuelve a tener {final} cupos ✅ (la prueba no dejó rastro)\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "f7434532",
+   "metadata": {},
+   "source": [
+    "**B2 · Sobreventa rechazada (RF-02).** Se piden **más cupos de los que quedan**. La función debe lanzar *\"Cupo insuficiente\"* y no crear nada."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "658a0f2f",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "with conectar() as conn:\n",
+    "    antes = conn.execute(\"SELECT count(*) FROM reservas\").fetchone()[0]\n",
+    "    try:\n",
+    "        with conn.transaction():\n",
+    "            conn.execute(\"SELECT reservar(%s, %s, %s, 'pse', 'DEMO-B2')\", (id_turista, id_visita, cupos + 1))\n",
+    "        nota(\"B2 · ⚠️ La reserva se aceptó y no debía\")\n",
+    "    except psycopg.errors.RaiseException as e:\n",
+    "        nota(f\"B2 · Pedir {cupos + 1} cupos donde quedan {cupos} → RECHAZADA ✅: {str(e).splitlines()[0]}\")\n",
+    "    despues = conn.execute(\"SELECT count(*) FROM reservas\").fetchone()[0]\n",
+    "    nota(f\"     Reservas antes = {antes}, después = {despues} (no se creó nada)\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "3f856a5b",
+   "metadata": {},
+   "source": [
+    "**B3 · Cancelación (RF-03).** Primero una cancelación **válida** (faltan más de 24 h): cambia el estado y registra el reembolso en la misma transacción. Después una **inválida** (faltan menos de 24 h), que debe ser rechazada."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "61f8d01c",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "with conectar() as conn:\n",
+    "    # Cancelación válida (dentro de una transacción que se deshace)\n",
+    "    try:\n",
+    "        with conn.transaction():\n",
+    "            id_res = conn.execute(\"SELECT reservar(%s, %s, 1, 'tarjeta', 'DEMO-B3')\",\n",
+    "                                  (id_turista, id_visita)).fetchone()[0]\n",
+    "            conn.execute(\"SELECT cancelar_reserva(%s, 'DEMO-B3-R')\", (id_res,))\n",
+    "            estado = conn.execute(\"SELECT estado FROM reservas WHERE id_reserva = %s\", (id_res,)).fetchone()[0]\n",
+    "            movs = conn.execute(\"SELECT string_agg(tipo || ' $' || monto::int, ' + ' ORDER BY id_pago) \"\n",
+    "                                \"FROM pagos WHERE id_reserva = %s\", (id_res,)).fetchone()[0]\n",
+    "            nota(f\"B3 · Cancelación válida: estado = '{estado}', movimientos: {movs} ✅\")\n",
+    "            raise Deshacer\n",
+    "    except Deshacer:\n",
+    "        pass\n",
+    "    # Cancelación inválida: una reserva confirmada de una visita que empieza en menos de 24 h\n",
+    "    fila = conn.execute(\"\"\"\n",
+    "        SELECT r.id_reserva, v.fecha_hora FROM reservas r JOIN visitas_programadas v USING (id_visita)\n",
+    "        WHERE r.estado = 'confirmada' AND v.fecha_hora BETWEEN now() AND now() + INTERVAL '24 hours'\n",
+    "        LIMIT 1\"\"\").fetchone()\n",
+    "    if fila:\n",
+    "        try:\n",
+    "            with conn.transaction():\n",
+    "                conn.execute(\"SELECT cancelar_reserva(%s, 'DEMO-B3-X')\", (fila[0],))\n",
+    "            nota(\"B3 · ⚠️ La cancelación tardía se aceptó y no debía\")\n",
+    "        except psycopg.errors.RaiseException as e:\n",
+    "            nota(f\"B3 · Cancelar la reserva {fila[0]} (visita {fila[1]:%d/%m %H:%M}) → RECHAZADA ✅: \"\n",
+    "                 f\"{str(e).splitlines()[0]}\")\n",
+    "    else:\n",
+    "        nota(\"B3 · (No hay reservas con visita en las próximas 24 h para probar el rechazo; \"\n",
+    "             \"la regla está probada en sql/pruebas_schema.sql)\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "cfcf6986",
+   "metadata": {},
+   "source": [
+    "**B4 · Concurrencia real entre dos conexiones.** Es la prueba más importante de la transaccionalidad. Se crea una visita con **un solo cupo** y dos \"turistas\" (dos conexiones independientes, en hilos paralelos) intentan reservarlo **al mismo tiempo**:\n",
+    "- la conexión **A** reserva y tarda 3 segundos en confirmar (`COMMIT`);\n",
+    "- la conexión **B** intenta reservar 1 segundo después.\n",
+    "\n",
+    "Como `reservar()` hace `SELECT … FOR UPDATE`, **B debe quedar esperando** hasta que A termine, y luego ser rechazada. Al final se borra todo lo que creó la prueba."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "61726932",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import threading\n",
+    "from datetime import datetime\n",
+    "\n",
+    "with conectar() as conn, conn.transaction():\n",
+    "    id_ruta, id_guia = conn.execute(\"SELECT id_ruta, id_guia FROM visitas_programadas LIMIT 1\").fetchone()\n",
+    "    v_prueba = conn.execute(\"\"\"\n",
+    "        INSERT INTO visitas_programadas (id_ruta, id_guia, fecha_hora, precio, cupo_maximo)\n",
+    "        VALUES (%s, %s, date_trunc('minute', now()) + INTERVAL '400 days', 50000, 1)\n",
+    "        RETURNING id_visita\"\"\", (id_ruta, id_guia)).fetchone()[0]\n",
+    "    turistas = [r[0] for r in conn.execute(\n",
+    "        \"SELECT id_usuario FROM usuarios WHERE rol = 'turista' ORDER BY id_usuario LIMIT 2\")]\n",
+    "\n",
+    "eventos = []\n",
+    "def turista(nombre, id_usuario, espera_inicio, espera_commit):\n",
+    "    time.sleep(espera_inicio)\n",
+    "    with conectar(autocommit=False) as c:\n",
+    "        inicio = datetime.now()\n",
+    "        try:\n",
+    "            c.execute(\"SELECT reservar(%s, %s, 1, 'pse', %s)\", (id_usuario, v_prueba, f\"DEMO-B4-{nombre}\"))\n",
+    "            eventos.append((datetime.now(), nombre, f\"reservó (llamada iniciada {inicio:%H:%M:%S.%f}\"[:-3] + \")\"))\n",
+    "            time.sleep(espera_commit)\n",
+    "            c.commit()\n",
+    "            eventos.append((datetime.now(), nombre, \"COMMIT\"))\n",
+    "        except psycopg.errors.RaiseException as e:\n",
+    "            c.rollback()\n",
+    "            eventos.append((datetime.now(), nombre, f\"RECHAZADA tras esperar {(datetime.now() - inicio).total_seconds():.1f} s: \"\n",
+    "                                                    + str(e).splitlines()[0]))\n",
+    "\n",
+    "hilos = [threading.Thread(target=turista, args=(\"A\", turistas[0], 0, 3)),\n",
+    "         threading.Thread(target=turista, args=(\"B\", turistas[1], 1, 0))]\n",
+    "[h.start() for h in hilos]; [h.join() for h in hilos]\n",
+    "\n",
+    "for t, quien, que in sorted(eventos):\n",
+    "    nota(f\"B4 · {t:%H:%M:%S.%f}\"[:-3] + f\" · Conexión {quien}: {que}\")\n",
+    "\n",
+    "with conectar() as conn, conn.transaction():\n",
+    "    n = conn.execute(\"SELECT count(*) FROM reservas WHERE id_visita = %s\", (v_prueba,)).fetchone()[0]\n",
+    "    nota(f\"     Reservas en la visita de 1 cupo: {n} → {'SIN sobreventa ✅' if n == 1 else '⚠️ revisar'}\")\n",
+    "    # Limpieza: primero los hijos (pagos, reservas) y luego la visita (las FK son RESTRICT)\n",
+    "    conn.execute(\"DELETE FROM pagos WHERE id_reserva IN (SELECT id_reserva FROM reservas WHERE id_visita = %s)\", (v_prueba,))\n",
+    "    conn.execute(\"DELETE FROM reservas WHERE id_visita = %s\", (v_prueba,))\n",
+    "    conn.execute(\"DELETE FROM visitas_programadas WHERE id_visita = %s\", (v_prueba,))\n",
+    "nota(\"     Datos de la prueba eliminados.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "ce351292",
+   "metadata": {},
+   "source": [
+    "**B5 · Regla de negocio con trigger (RF-04).** Intentar reseñar una reserva que **no** está en estado `asistida` debe fallar."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "a6a3652a",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "with conectar() as conn:\n",
+    "    id_conf = conn.execute(\"SELECT id_reserva FROM reservas WHERE estado = 'confirmada' \"\n",
+    "                           \"AND id_reserva NOT IN (SELECT id_reserva FROM resenas) LIMIT 1\").fetchone()[0]\n",
+    "    try:\n",
+    "        with conn.transaction():\n",
+    "            conn.execute(\"INSERT INTO resenas (id_reserva, calificacion) VALUES (%s, 5)\", (id_conf,))\n",
+    "        nota(\"B5 · ⚠️ La reseña se aceptó y no debía\")\n",
+    "    except psycopg.errors.RaiseException as e:\n",
+    "        nota(f\"B5 · Reseñar la reserva {id_conf} (confirmada, no asistida) → RECHAZADA ✅: {str(e).splitlines()[0]}\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "bcd542a0",
+   "metadata": {},
+   "source": [
+    "---\n",
+    "# C · Consultas vectoriales\n",
+    "Se cargan los modelos de la Sección 4 de la Entrega 1:\n",
+    "- **e5-small** (prefijo `query: `) para comparar con los chunks;\n",
+    "- **clip-ViT-B-32-multilingual-v1** para llevar un texto en español al espacio de las imágenes."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "9e0848a5",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from sentence_transformers import SentenceTransformer\n",
+    "e5 = SentenceTransformer(\"intfloat/multilingual-e5-small\")\n",
+    "clip_texto = SentenceTransformer(\"sentence-transformers/clip-ViT-B-32-multilingual-v1\")\n",
+    "\n",
+    "def v_texto(t):\n",
+    "    return \"[\" + \",\".join(f\"{x:.6f}\" for x in e5.encode(\"query: \" + t, normalize_embeddings=True)) + \"]\"\n",
+    "def v_clip(t):\n",
+    "    return \"[\" + \",\".join(f\"{x:.6f}\" for x in clip_texto.encode(t, normalize_embeddings=True)) + \"]\"\n",
+    "\n",
+    "def galeria(titulo, filas):\n",
+    "    \"\"\"filas: (url, pie de foto, similitud)\"\"\"\n",
+    "    display(HTML(f\"<b>{titulo}</b><br>\" + \"\".join(\n",
+    "        f'<div style=\"display:inline-block;margin:6px;text-align:center;width:190px\">'\n",
+    "        f'<img src=\"{u}\" style=\"width:180px;height:135px;object-fit:cover\"><br>'\n",
+    "        f'<small>{p}<br>similitud {s:.3f}</small></div>' for u, p, s in filas)))\n",
+    "print(\"Modelos listos ✅\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "f0b3c0e7",
+   "metadata": {},
+   "source": [
+    "**C1 · Texto → texto (RF-07).** Es la búsqueda que motivó el proyecto (Sección 1.1): el turista describe lo que busca **con sus palabras**, sin saber el nombre técnico. Se compara en las tres estrategias."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "c36357d2",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "BUSQUEDA = \"pueblos con casas antiguas de colores y balcones de madera\"\n",
+    "vq = v_texto(BUSQUEDA)\n",
+    "for estrategia in [\"fixed-size\", \"sentence-aware\", \"semantic\"]:\n",
+    "    consulta(f\"C1 · Texto→texto ({estrategia}): «{BUSQUEDA}»\", \"\"\"\n",
+    "        SELECT d.titulo, round((1 - (t.vector_embedding <=> %s::vector))::numeric, 3) AS similitud,\n",
+    "               left(t.chunk_texto, 140) || '…' AS fragmento\n",
+    "        FROM embeddings_texto t JOIN documentos d USING (id_doc)\n",
+    "        WHERE t.estrategia_chunking = %s AND d.activo\n",
+    "        ORDER BY t.vector_embedding <=> %s::vector\n",
+    "        LIMIT 3\"\"\", (vq, estrategia, vq), columnas=[\"documento\", \"similitud\", \"fragmento\"])"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "cbe13409",
+   "metadata": {},
+   "source": [
+    "**C2 · Texto → imagen (RF-08).** Una descripción en español se compara directamente con los vectores CLIP de las fotos."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "46928c38",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "DESC = \"interior de una iglesia con arcos y vitrales\"\n",
+    "vc = v_clip(DESC)\n",
+    "df_c2 = consulta(f\"C2 · Texto→imagen: «{DESC}»\", \"\"\"\n",
+    "    SELECT im.id_img, im.ruta_archivo, d.titulo,\n",
+    "           round((1 - (e.vector_embedding <=> %s::vector))::numeric, 3) AS similitud\n",
+    "    FROM embeddings_imagen e JOIN imagenes im USING (id_img) JOIN documentos d USING (id_doc)\n",
+    "    WHERE d.activo\n",
+    "    ORDER BY e.vector_embedding <=> %s::vector\n",
+    "    LIMIT 4\"\"\", (vc, vc), columnas=[\"id_img\", \"url\", \"documento\", \"similitud\"])\n",
+    "galeria(f\"C2 · «{DESC}»\", zip(df_c2.url, df_c2.documento, df_c2.similitud))"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "b318baad",
+   "metadata": {},
+   "source": [
+    "**C3 · Imagen → imagen (RF-09).** Se toma la foto más parecida de C2 como referencia y se buscan las 4 fotos visualmente más similares (excluyendo la misma). No interviene ningún texto: se comparan dos vectores CLIP de imagen."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "fb0a16f6",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "ref = int(df_c2.id_img[0])\n",
+    "df_c3 = consulta(f\"C3 · Imagen→imagen (referencia: imagen {ref})\", \"\"\"\n",
+    "    SELECT im.ruta_archivo, d.titulo,\n",
+    "           round((1 - (e.vector_embedding <=> r.vector_embedding))::numeric, 3) AS similitud\n",
+    "    FROM embeddings_imagen e\n",
+    "    JOIN imagenes im USING (id_img) JOIN documentos d USING (id_doc),\n",
+    "         (SELECT vector_embedding FROM embeddings_imagen WHERE id_img = %s) r\n",
+    "    WHERE e.id_img <> %s AND d.activo\n",
+    "    ORDER BY e.vector_embedding <=> r.vector_embedding\n",
+    "    LIMIT 4\"\"\", (ref, ref), columnas=[\"url\", \"documento\", \"similitud\"])\n",
+    "display(HTML(f'<b>Referencia</b><br><img src=\"{df_c2.url[0]}\" style=\"width:180px;height:135px;object-fit:cover\">'))\n",
+    "galeria(\"C3 · Las más parecidas\", zip(df_c3.url, df_c3.documento, df_c3.similitud))\n",
+    "nota(\"C3 · (imagen→texto no aplica: los chunks están en el espacio de e5 (384) y las imágenes en el de CLIP (512); \"\n",
+    "     \"el enunciado pide texto→imagen **o** imagen→texto, y se implementa texto→imagen.)\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "27168b9e",
+   "metadata": {},
+   "source": [
+    "---\n",
+    "# D · Consultas híbridas\n",
+    "Aquí está el valor del sistema: **un solo SQL** combina la similitud semántica con condiciones del negocio.\n",
+    "\n",
+    "Se usa **búsqueda exacta** (`enable_indexscan = off`). Con un índice HNSW, pgvector busca primero los vecinos más cercanos y aplica los filtros **después**, por lo que puede devolver menos resultados de los pedidos. Con unos 2.000 chunks por estrategia, la búsqueda exacta tarda pocos milisegundos."
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "51325f95",
+   "metadata": {},
+   "source": [
+    "**D1 · Ejemplo del enunciado, adaptado.** *\"Imágenes de turismo asociadas a documentos en inglés publicados en cierto periodo\"* → fotos **parecidas a \"montañas con niebla\"**, con la **etiqueta `paisaje`**, de documentos **en inglés** cuyo artículo se creó **antes de 2010**."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "70aa5e2b",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "DESC_D1 = \"montañas cubiertas de niebla\"\n",
+    "vd1 = v_clip(DESC_D1)\n",
+    "with conectar() as conn, conn.transaction():\n",
+    "    conn.execute(\"SET LOCAL enable_indexscan = off\")\n",
+    "    df_d1 = consulta(f\"D1 · Híbrida: «{DESC_D1}» + etiqueta 'paisaje' + inglés + antes de 2010\", \"\"\"\n",
+    "        SELECT im.ruta_archivo, d.titulo, d.fecha_publicacion,\n",
+    "               round((1 - (e.vector_embedding <=> %s::vector))::numeric, 3) AS similitud\n",
+    "        FROM embeddings_imagen e\n",
+    "        JOIN imagenes im        USING (id_img)\n",
+    "        JOIN documentos d       USING (id_doc)\n",
+    "        JOIN idiomas i          USING (id_idioma)\n",
+    "        JOIN imagen_etiqueta ie ON ie.id_img = im.id_img\n",
+    "        JOIN etiquetas et       USING (id_etiqueta)\n",
+    "        WHERE et.nombre = 'paisaje' AND i.codigo = 'en'\n",
+    "          AND d.fecha_publicacion < DATE '2010-01-01' AND d.activo\n",
+    "        ORDER BY e.vector_embedding <=> %s::vector\n",
+    "        LIMIT 4\"\"\", (vd1, vd1), columnas=[\"url\", \"documento\", \"fecha_publicacion\", \"similitud\"], conn=conn)\n",
+    "galeria(f\"D1 · «{DESC_D1}» (filtrada)\", zip(df_d1.url, df_d1.documento + \" (\" + df_d1.fecha_publicacion.astype(str) + \")\", df_d1.similitud))"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "ebc9a15e",
+   "metadata": {},
+   "source": [
+    "**D2 · RF-10: recomendación híbrida con disponibilidad real.** El turista describe lo que quiere hacer. El sistema devuelve fragmentos semánticamente parecidos, pero **solo de lugares que se pueden visitar**: sitios incluidos en una ruta que tenga **una visita con cupo en los próximos 30 días por menos de $100.000**. Cada resultado trae la próxima fecha, el precio y los cupos.\n",
+    "\n",
+    "Es la consulta que justifica el sistema híbrido: ni una búsqueda vectorial sola (no sabe de cupos) ni un SQL solo (no entiende \"caminar entre palmas\") pueden responderla."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "bc1cae37",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "DESEO = \"quiero caminar entre palmas de cera y ver naturaleza\"\n",
+    "vd2 = v_texto(DESEO)\n",
+    "with conectar() as conn, conn.transaction():\n",
+    "    conn.execute(\"SET LOCAL enable_indexscan = off\")\n",
+    "    consulta(f\"D2 · RF-10 Híbrida: «{DESEO}» + visitable en 30 días + < $100.000\", \"\"\"\n",
+    "        WITH visitable AS (              -- próxima visita con cupo de cada sitio\n",
+    "            SELECT DISTINCT ON (rs.id_sitio) rs.id_sitio, s.id_municipio, ru.nombre AS ruta,\n",
+    "                   dv.fecha_hora, dv.precio, dv.cupos_disponibles\n",
+    "            FROM v_disponibilidad_visitas dv\n",
+    "            JOIN rutas ru               USING (id_ruta)\n",
+    "            JOIN ruta_sitio rs          USING (id_ruta)\n",
+    "            JOIN sitios_patrimoniales s USING (id_sitio)\n",
+    "            WHERE dv.fecha_hora BETWEEN now() AND now() + INTERVAL '30 days'\n",
+    "              AND dv.cupos_disponibles > 0 AND dv.precio < 100000\n",
+    "            ORDER BY rs.id_sitio, dv.fecha_hora)\n",
+    "        SELECT d.titulo AS documento, v.ruta, v.fecha_hora::date AS proxima_fecha, v.precio,\n",
+    "               v.cupos_disponibles,\n",
+    "               round((1 - (t.vector_embedding <=> %s::vector))::numeric, 3) AS similitud,\n",
+    "               left(t.chunk_texto, 110) || '…' AS fragmento\n",
+    "        FROM embeddings_texto t\n",
+    "        JOIN documentos d USING (id_doc)\n",
+    "        JOIN visitable v ON v.id_sitio = d.id_sitio          -- documentos sobre un sitio visitable\n",
+    "        WHERE t.estrategia_chunking = 'sentence-aware' AND d.activo\n",
+    "        ORDER BY t.vector_embedding <=> %s::vector\n",
+    "        LIMIT 5\"\"\", (vd2, vd2), columnas=[\"documento\", \"ruta\", \"proxima_fecha\", \"precio\", \"cupos\",\n",
+    "                                           \"similitud\", \"fragmento\"], conn=conn)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "e46b8bba",
+   "metadata": {},
+   "source": [
+    "**D3 · Híbrida por idioma y tipo de sitio.** Fragmentos **en inglés**, solo de documentos sobre sitios de tipo **parque**, parecidos a una pregunta formulada **en español**. Demuestra a la vez el filtro relacional y la búsqueda translingüe del modelo multilingüe."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "9e509f6f",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "PREG_D3 = \"observación de aves y especies en peligro\"\n",
+    "vd3 = v_texto(PREG_D3)\n",
+    "with conectar() as conn, conn.transaction():\n",
+    "    conn.execute(\"SET LOCAL enable_indexscan = off\")\n",
+    "    consulta(f\"D3 · Híbrida: «{PREG_D3}» + documentos en inglés + sitios tipo parque\", \"\"\"\n",
+    "        SELECT s.nombre AS sitio, d.titulo AS documento,\n",
+    "               round((1 - (t.vector_embedding <=> %s::vector))::numeric, 3) AS similitud,\n",
+    "               left(t.chunk_texto, 130) || '…' AS fragmento\n",
+    "        FROM embeddings_texto t\n",
+    "        JOIN documentos d           USING (id_doc)\n",
+    "        JOIN idiomas i              USING (id_idioma)\n",
+    "        JOIN sitios_patrimoniales s ON s.id_sitio = d.id_sitio\n",
+    "        WHERE i.codigo = 'en' AND s.tipo_sitio = 'parque'\n",
+    "          AND t.estrategia_chunking = 'semantic' AND d.activo\n",
+    "        ORDER BY t.vector_embedding <=> %s::vector\n",
+    "        LIMIT 4\"\"\", (vd3, vd3), columnas=[\"sitio\", \"documento\", \"similitud\", \"fragmento\"], conn=conn)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "e8eaaf6f",
+   "metadata": {},
+   "source": [
+    "---\n",
+    "# Resumen de tiempos y reporte\n",
+    "Requisito no funcional de la Entrega 1: búsqueda vectorial top-k en **menos de 1 segundo**. Los tiempos incluyen el viaje de red entre Colab y Supabase."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "4f1748f1",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "df_t = pd.DataFrame(TIEMPOS, columns=[\"consulta\", \"ms\", \"filas\"])\n",
+    "display(df_t)\n",
+    "vect = df_t[df_t.consulta.str.match(r\"^[CD]\")]\n",
+    "nota(f\"Consultas vectoriales/híbridas: máximo {vect.ms.max():.0f} ms · mediana {vect.ms.median():.0f} ms \"\n",
+    "     f\"→ {'cumple' if vect.ms.max() < 1000 else 'NO cumple'} el requisito de < 1 s\")\n",
+    "\n",
+    "REPORTE.append(\"## Tiempos\\n\\n\" + df_t.to_markdown(index=False) + \"\\n\")\n",
+    "with open(\"/content/resultados_paso6.md\", \"w\", encoding=\"utf-8\") as f:\n",
+    "    f.write(\"\\n\".join(REPORTE))\n",
+    "from google.colab import files\n",
+    "files.download(\"/content/resultados_paso6.md\")\n",
+    "print(\"Reporte descargado: resultados_paso6.md ✅\")"
+   ]
+  }
+ ],
+ "metadata": {
+  "colab": {
+   "provenance": []
+  },
+  "kernelspec": {
+   "display_name": "Python 3",
+   "name": "python3"
+  },
+  "language_info": {
+   "name": "python"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
