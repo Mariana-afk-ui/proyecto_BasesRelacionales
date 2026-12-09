@@ -1,0 +1,438 @@
+{
+  "proyecto": "RutaCafé RAG",
+  "fecha": "2026-12-09T01:22:19",
+  "postgresql": "17.11",
+  "pgvector": "0.8.2",
+  "formato": "CSV (sin encabezado), UTF-8, gzip",
+  "orden_de_carga": [
+    "etiquetas",
+    "guias",
+    "idiomas",
+    "municipios",
+    "preguntas_evaluacion",
+    "rutas",
+    "usuarios",
+    "consultas",
+    "eventos_culturales",
+    "sitios_patrimoniales",
+    "visitas_programadas",
+    "documentos",
+    "evaluaciones",
+    "query_embeddings",
+    "reservas",
+    "ruta_sitio",
+    "embeddings_texto",
+    "imagenes",
+    "pagos",
+    "resenas",
+    "embeddings_imagen",
+    "imagen_etiqueta",
+    "resultados"
+  ],
+  "tablas": {
+    "etiquetas": {
+      "columnas": [
+        "id_etiqueta",
+        "nombre"
+      ],
+      "llave_primaria": [
+        "id_etiqueta"
+      ],
+      "filas": 10,
+      "archivos": [
+        "etiquetas_001.csv.gz"
+      ]
+    },
+    "guias": {
+      "columnas": [
+        "id_guia",
+        "nombre",
+        "email",
+        "telefono"
+      ],
+      "llave_primaria": [
+        "id_guia"
+      ],
+      "filas": 15,
+      "archivos": [
+        "guias_001.csv.gz"
+      ]
+    },
+    "idiomas": {
+      "columnas": [
+        "id_idioma",
+        "codigo",
+        "nombre"
+      ],
+      "llave_primaria": [
+        "id_idioma"
+      ],
+      "filas": 2,
+      "archivos": [
+        "idiomas_001.csv.gz"
+      ]
+    },
+    "municipios": {
+      "columnas": [
+        "id_municipio",
+        "nombre",
+        "departamento"
+      ],
+      "llave_primaria": [
+        "id_municipio"
+      ],
+      "filas": 20,
+      "archivos": [
+        "municipios_001.csv.gz"
+      ]
+    },
+    "preguntas_evaluacion": {
+      "columnas": [
+        "id_pregunta",
+        "texto_pregunta",
+        "ground_truth",
+        "en_experimento"
+      ],
+      "llave_primaria": [
+        "id_pregunta"
+      ],
+      "filas": 30,
+      "archivos": [
+        "preguntas_evaluacion_001.csv.gz"
+      ]
+    },
+    "rutas": {
+      "columnas": [
+        "id_ruta",
+        "nombre",
+        "duracion_horas",
+        "dificultad"
+      ],
+      "llave_primaria": [
+        "id_ruta"
+      ],
+      "filas": 12,
+      "archivos": [
+        "rutas_001.csv.gz"
+      ]
+    },
+    "usuarios": {
+      "columnas": [
+        "id_usuario",
+        "nombre",
+        "email",
+        "rol",
+        "fecha_registro"
+      ],
+      "llave_primaria": [
+        "id_usuario"
+      ],
+      "filas": 206,
+      "archivos": [
+        "usuarios_001.csv.gz"
+      ]
+    },
+    "consultas": {
+      "columnas": [
+        "id_consulta",
+        "id_usuario",
+        "id_pregunta",
+        "texto_libre",
+        "estrategia_chunking",
+        "k",
+        "modelo_llm",
+        "respuesta_generada",
+        "fecha"
+      ],
+      "llave_primaria": [
+        "id_consulta"
+      ],
+      "filas": 56,
+      "archivos": [
+        "consultas_001.csv.gz"
+      ]
+    },
+    "eventos_culturales": {
+      "columnas": [
+        "id_evento",
+        "id_municipio",
+        "nombre",
+        "fecha_inicio",
+        "fecha_fin"
+      ],
+      "llave_primaria": [
+        "id_evento"
+      ],
+      "filas": 10,
+      "archivos": [
+        "eventos_culturales_001.csv.gz"
+      ]
+    },
+    "sitios_patrimoniales": {
+      "columnas": [
+        "id_sitio",
+        "id_municipio",
+        "nombre",
+        "tipo_sitio",
+        "direccion",
+        "latitud",
+        "longitud"
+      ],
+      "llave_primaria": [
+        "id_sitio"
+      ],
+      "filas": 38,
+      "archivos": [
+        "sitios_patrimoniales_001.csv.gz"
+      ]
+    },
+    "visitas_programadas": {
+      "columnas": [
+        "id_visita",
+        "id_ruta",
+        "id_guia",
+        "fecha_hora",
+        "precio",
+        "cupo_maximo",
+        "estado"
+      ],
+      "llave_primaria": [
+        "id_visita"
+      ],
+      "filas": 300,
+      "archivos": [
+        "visitas_programadas_001.csv.gz"
+      ]
+    },
+    "documentos": {
+      "columnas": [
+        "id_doc",
+        "id_idioma",
+        "id_municipio",
+        "id_sitio",
+        "id_evento",
+        "titulo",
+        "contenido_texto",
+        "fuente_url",
+        "autor",
+        "licencia",
+        "fecha_publicacion",
+        "activo"
+      ],
+      "llave_primaria": [
+        "id_doc"
+      ],
+      "filas": 106,
+      "archivos": [
+        "documentos_001.csv.gz"
+      ]
+    },
+    "evaluaciones": {
+      "columnas": [
+        "id_eval",
+        "id_consulta",
+        "faithfulness",
+        "answer_relevancy",
+        "context_recall",
+        "context_precision",
+        "modelo_eval",
+        "fecha"
+      ],
+      "llave_primaria": [
+        "id_eval"
+      ],
+      "filas": 50,
+      "archivos": [
+        "evaluaciones_001.csv.gz"
+      ]
+    },
+    "query_embeddings": {
+      "columnas": [
+        "id_qemb",
+        "id_consulta",
+        "vector_texto",
+        "vector_clip",
+        "modelo_texto",
+        "modelo_clip"
+      ],
+      "llave_primaria": [
+        "id_qemb"
+      ],
+      "filas": 56,
+      "archivos": [
+        "query_embeddings_001.csv.gz"
+      ]
+    },
+    "reservas": {
+      "columnas": [
+        "id_reserva",
+        "id_usuario",
+        "id_visita",
+        "num_personas",
+        "fecha_reserva",
+        "estado"
+      ],
+      "llave_primaria": [
+        "id_reserva"
+      ],
+      "filas": 1237,
+      "archivos": [
+        "reservas_001.csv.gz"
+      ]
+    },
+    "ruta_sitio": {
+      "columnas": [
+        "id_ruta",
+        "id_sitio",
+        "orden"
+      ],
+      "llave_primaria": [
+        "id_ruta",
+        "id_sitio"
+      ],
+      "filas": 31,
+      "archivos": [
+        "ruta_sitio_001.csv.gz"
+      ]
+    },
+    "embeddings_texto": {
+      "columnas": [
+        "id_chunk",
+        "id_doc",
+        "estrategia_chunking",
+        "chunk_index",
+        "chunk_texto",
+        "num_tokens",
+        "vector_embedding",
+        "modelo"
+      ],
+      "llave_primaria": [
+        "id_chunk"
+      ],
+      "filas": 4921,
+      "archivos": [
+        "embeddings_texto_001.csv.gz"
+      ]
+    },
+    "imagenes": {
+      "columnas": [
+        "id_img",
+        "id_doc",
+        "ruta_archivo",
+        "descripcion",
+        "autor",
+        "licencia"
+      ],
+      "llave_primaria": [
+        "id_img"
+      ],
+      "filas": 407,
+      "archivos": [
+        "imagenes_001.csv.gz"
+      ]
+    },
+    "pagos": {
+      "columnas": [
+        "id_pago",
+        "id_reserva",
+        "tipo",
+        "monto",
+        "metodo",
+        "referencia",
+        "fecha"
+      ],
+      "llave_primaria": [
+        "id_pago"
+      ],
+      "filas": 1366,
+      "archivos": [
+        "pagos_001.csv.gz"
+      ]
+    },
+    "resenas": {
+      "columnas": [
+        "id_resena",
+        "id_reserva",
+        "calificacion",
+        "comentario",
+        "fecha"
+      ],
+      "llave_primaria": [
+        "id_resena"
+      ],
+      "filas": 388,
+      "archivos": [
+        "resenas_001.csv.gz"
+      ]
+    },
+    "embeddings_imagen": {
+      "columnas": [
+        "id_emb_img",
+        "id_img",
+        "vector_embedding",
+        "modelo"
+      ],
+      "llave_primaria": [
+        "id_emb_img"
+      ],
+      "filas": 390,
+      "archivos": [
+        "embeddings_imagen_001.csv.gz"
+      ]
+    },
+    "imagen_etiqueta": {
+      "columnas": [
+        "id_img",
+        "id_etiqueta"
+      ],
+      "llave_primaria": [
+        "id_img",
+        "id_etiqueta"
+      ],
+      "filas": 351,
+      "archivos": [
+        "imagen_etiqueta_001.csv.gz"
+      ]
+    },
+    "resultados": {
+      "columnas": [
+        "id_resultado",
+        "id_consulta",
+        "id_chunk",
+        "id_img",
+        "posicion",
+        "score_similitud"
+      ],
+      "llave_primaria": [
+        "id_resultado"
+      ],
+      "filas": 298,
+      "archivos": [
+        "resultados_001.csv.gz"
+      ]
+    }
+  },
+  "secuencias": {
+    "usuarios_id_usuario_seq": 206,
+    "municipios_id_municipio_seq": 20,
+    "sitios_patrimoniales_id_sitio_seq": 38,
+    "eventos_culturales_id_evento_seq": 10,
+    "rutas_id_ruta_seq": 12,
+    "guias_id_guia_seq": 15,
+    "visitas_programadas_id_visita_seq": 302,
+    "reservas_id_reserva_seq": 1243,
+    "pagos_id_pago_seq": 1374,
+    "resenas_id_resena_seq": 390,
+    "idiomas_id_idioma_seq": 2,
+    "documentos_id_doc_seq": 106,
+    "imagenes_id_img_seq": 407,
+    "etiquetas_id_etiqueta_seq": 10,
+    "embeddings_texto_id_chunk_seq": 4922,
+    "embeddings_imagen_id_emb_img_seq": 390,
+    "preguntas_evaluacion_id_pregunta_seq": 30,
+    "consultas_id_consulta_seq": 56,
+    "query_embeddings_id_qemb_seq": 56,
+    "resultados_id_resultado_seq": 298,
+    "evaluaciones_id_eval_seq": 50
+  }
+}
