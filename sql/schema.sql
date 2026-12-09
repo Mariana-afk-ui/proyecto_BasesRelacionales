@@ -1,8 +1,4 @@
--- =====================================================================
---  RutaCafé RAG · Sistema híbrido relacional-vectorial para consulta y
---  reserva de turismo cultural en el Eje Cafetero
---  Bases de Datos Relacionales · Universidad de Caldas · Entrega 1
---
+
 --  Archivo: sql/schema.sql
 --  Entorno: Supabase (PostgreSQL + pgvector), ejecutado desde el SQL
 --           Editor o desde Colab con psycopg.
